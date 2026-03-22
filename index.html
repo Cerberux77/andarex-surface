@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>ANDAREX - Probabilidad Optimizada V16</title>
+    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    <style>
+        :root { --bg: #0b0f1a; --panel: #161b2b; --accent: #22d3ee; --text: #e2e8f0; --sell: #ef4444; --buy: #10b981; }
+        body { font-family: 'Montserrat', sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 20px; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+        .dashboard { display: grid; grid-template-columns: 380px 1fr; gap: 20px; flex-grow: 1; overflow: hidden; }
+        .card { background: var(--panel); border: 1px solid #2d3748; padding: 15px; border-radius: 12px; display: flex; flex-direction: column; box-shadow: 0 8px 32px rgba(0,0,0,0.6); }
+        #surface-chart { flex-grow: 1; border-radius: 12px; cursor: move; width: 100%; height: 100%; }
+        #audit-log { background: #000; color: #34d399; font-family: 'Courier New', monospace; font-size: 10px; padding: 10px; border-radius: 5px; height: 200px; overflow-y: scroll; border: 1px solid #333; margin-top: 10px; white-space: pre; }
+        .big-data { font-size: 1.6rem; font-weight: bold; margin: 5px 0; }
+        .zone-box { padding: 12px; border-radius: 8px; margin-bottom: 10px; border-left: 5px solid; }
+        .zone-sell { background: rgba(239, 68, 68, 0.1); border-color: var(--sell); color: var(--sell); }
+        .zone-buy { background: rgba(16, 185, 129, 0.1); border-color: var(--buy); color: var(--buy); }
+        .alpha-card { background: rgba(34, 211, 238, 0.1); padding: 12px; border-radius: 8px; border: 1px solid var(--accent); margin-bottom: 10px; }
+        .alpha-input { width: 100%; background: #000; border: 1px solid #444; color: var(--accent); padding: 5px; border-radius: 4px; font-weight: bold; outline: none; }
+        .tag { font-size: 9px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; color: #fff; }
+        input[type=range] { width: 100%; margin: 15px 0; accent-color: var(--accent); cursor: pointer; }
+    </style>
+</head>
+<body>
+<div class="dashboard">
+    <div class="sidebar">
+        <div class="card" style="height: 100%;">
+            <div id="status-line" style="font-size: 10px; color: #888; margin-bottom: 10px;">SISTEMA ACTIVO...</div>
+            <div class="alpha-card">
+                <span class="tag">Monto Operación (USD)</span>
+                <input type="number" id="alpha-amount" class="alpha-input" value="1000" oninput="calculateAlpha()">
+                <div style="margin-top:8px">
+                    <span class="tag" style="color:var(--accent)">Alpha (Ahorro Estimado)</span>
+                    <div id="alpha-result" class="big-data" style="color:var(--accent)">$0.00</div>
+                </div>
+            </div>
+            <label class="tag">Historial: <span id="days-label">30</span> días</label>
+            <input type="range" id="days-slider" min="1" max="180" value="30">
+            <div class="zone-box zone-sell">
+                <span class="tag">Probabilidad Optimizada de Venta</span>
+                <div id="sell-zone" class="big-data">--:--</div>
+                <small id="sell-val" style="color: white; opacity: 0.8;">Brecha Máx: --%</small>
+            </div>
+            <div class="zone-box zone-buy">
+                <span class="tag">Probabilidad Optimizada de Compra</span>
+                <div id="buy-zone" class="big-data">--:--</div>
+                <small id="buy-val" style="color: white; opacity: 0.8;">Brecha Mín: --%</small>
+            </div>
+            <h4 style="margin: 15px 0 5px 0; font-size: 11px;">AUDITORÍA (100 MÁS RECIENTES):</h4>
+            <div id="audit-log">Cargando datos...</div>
+        </div>
+    </div>
+    <div class="card" style="padding:0; overflow: visible;"><div id="surface-chart"></div></div>
+</div>
+<script>
+const URL_BASE = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQhM4CaccFvhOqWRfmRj3Cx_0B_oxwq45OT0YnJs6PGKpf60vcPMwshac6Wvk0hzhxPH_nZt4ILSt_i/pub?output=csv';
+const URL_CSV = `${URL_BASE}&t=${Date.now()}`;
+let csvRaw = "", theta = 0, isRotating = true, rotateInterval = null, currentMax = 0, currentMin = 0;
+async function sync() {
+    try {
+        const res = await fetch(URL_CSV);
+        csvRaw = await res.text();
+        document.getElementById('status-line').innerText = "✅ ONLINE | CLOUD DEPLOY";
+        process();
+    } catch (e) { document.getElementById('status-line').innerText = "❌ ERROR: VERIFIQUE URL"; }
+}
+function process() {
+    const lookback = parseInt(document.getElementById('days-slider').value);
+    document.getElementById('days-label').innerText = lookback;
+    const lines = csvRaw.split('\n').filter(l => l.trim() !== "");
+    const matrix = Array.from({length: 7}, () => Array(24).fill(null));
+    const counts = Array.from({length: 7}, () => Array(24).fill(0));
+    const sums = Array.from({length: 7}, () => Array(24).fill(0));
+    const dateMatrix = Array.from({length: 7}, () => Array(24).fill(""));
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - lookback);
+    let auditLines = [];
+    for(let i = lines.length - 1; i > 0; i--) {
+        const col = lines[i].split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/);
+        if (col.length < 4) continue;
+        const val = parseFloat(col[3].replace(/[Bs%"\s]/g, '').replace(',', '.'));
+        const dateStr = col[0].replace(/"/g, '').trim();
+        const parts = dateStr.split(' ');
+        if (parts.length < 2 || !parts[1].includes(':')) continue;
+        const [d, m, y] = parts[0].split('/');
+        const rowDate = new Date(`${y}-${m}-${d}T${parts[1]}`);
+        if (rowDate >= cutoff && !isNaN(val)) {
+            const dIdx = rowDate.getDay();
+            const hIdx = rowDate.getHours();
+            sums[dIdx][hIdx] += val;
+            counts[dIdx][hIdx]++;
+            dateMatrix[dIdx][hIdx] = dateStr;
+            if(auditLines.length < 100) auditLines.push(lines[i]);
+        }
+    }
+    document.getElementById('audit-log').innerText = auditLines.join('\n');
+    const zData = sums.map((r, i) => r.map((v, j) => counts[i][j] > 0 ? v / counts[i][j] : null));
+    render(zData, dateMatrix);
+}
+function render(z, dMatrix) {
+    const daysArr = ['Dom','Lun','Mar','Mie','Jue','Vie','Sab'];
+    const flatZ = z.flat().filter(v => v !== null);
+    currentMax = Math.max(...flatZ); currentMin = Math.min(...flatZ);
+    const chart = document.getElementById('surface-chart');
+    const customColorscale = [[0, '#0d0887'], [0.3, '#b12a90'], [0.6, '#fca636'], [1, '#ff0000']];
+    Plotly.newPlot(chart, [{
+        z: z, x: Array.from({length:24},(_,i)=>i), y: daysArr,
+        customdata: dMatrix,
+        type: 'surface',
+        connectgaps: false,
+        colorscale: customColorscale,
+        hovertemplate: '<b>Fecha:</b> %{customdata}<br><b>Día:</b> %{y}<br><b>Hora:</b> %{x}:00h<br><b>Brecha:</b> %{z:.2f}%<extra></extra>'
+    }], {
+        paper_bgcolor: 'rgba(0,0,0,0)', font: { color: '#e2e8f0' },
+        scene: { 
+            xaxis: { title: 'Hora' }, yaxis: { title: 'Día' }, zaxis: { title: 'Brecha %', range: [currentMin - 0.5, currentMax + 0.5] },
+            camera: { eye: { x: 1.8, y: 1.8, z: 1.4 }, center: { x: 0, y: 0, z: -0.15 } },
+            aspectratio: { x: 1, y: 1.2, z: 0.85 }
+        },
+        margin: { l: 50, r: 10, b: 50, t: 20 }
+    }, { responsive: true, displaylogo: false });
+    clearInterval(rotateInterval);
+    rotateInterval = setInterval(() => {
+        if(isRotating){
+            theta += 0.007;
+            Plotly.relayout(chart, { 'scene.camera.eye': { x: 1.9 * Math.cos(theta), y: 1.9 * Math.sin(theta), z: 1.4 } });
+        }
+    }, 50);
+    chart.addEventListener('mousedown', () => { isRotating = false; });
+    updateProbabilities(z, daysArr);
+    calculateAlpha();
+}
+function calculateAlpha() {
+    const usd = parseFloat(document.getElementById('alpha-amount').value) || 0;
+    const alpha = usd * ((currentMax - currentMin) / 100);
+    document.getElementById('alpha-result').innerText = `$${alpha.toFixed(2)}`;
+}
+function updateProbabilities(z, days) {
+    let max = -1, min = 999, sP = {d:0, h:0}, bP = {d:0, h:0};
+    z.forEach((r, d) => r.forEach((v, h) => {
+        if(v !== null) {
+            if(v > max) { max = v; sP = {d, h}; }
+            if(v < min) { min = v; bP = {d, h}; }
+        }
+    }));
+    document.getElementById('sell-zone').innerText = `${days[sP.d]} ${sP.h}:00h`;
+    document.getElementById('sell-val').innerText = `Oportunidad Máx: ${max.toFixed(2)}%`;
+    document.getElementById('buy-zone').innerText = `${days[bP.d]} ${bP.h}:00h`;
+    document.getElementById('buy-val').innerText = `Oportunidad Mín: ${min.toFixed(2)}%`;
+}
+document.getElementById('days-slider').addEventListener('input', () => { isRotating = false; process(); });
+sync();
+</script>
+</body>
+</html>
